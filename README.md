@@ -1,5 +1,3 @@
-**WIP, do not use in production**
-
 # secp256k1-wrapper
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
