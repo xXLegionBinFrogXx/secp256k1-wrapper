@@ -1,0 +1,5 @@
+# sha256  path-relative-to-repo-root
+34c9d1d9c3a88d524bc80778540dc43f8306ec249a7485293063c376db851c2d  tests/vectors/upstream/bip-0340-test-vectors.csv
+403e19fb81dd1f31e745699216308f61fb403774b2aafa87b631b8f7c042d37f  tests/vectors/upstream/bip-0341-wallet-test-vectors.json
+75de278a69649d9ad879fc0fa75188b20de1515e716e7a6e0d1ac6cb5e961116  tests/vectors/bip340_vectors.h
+e74235491a5d6fd32d033560e82a7637f72b6011c99f4e3aba7dd3e6b893156b  tests/vectors/bip341_vectors.h

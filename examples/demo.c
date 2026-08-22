@@ -94,5 +94,80 @@ int main(int argc, char *argv[]) {
         secure_memzero(pubkey, pubkey_len);
     }
 
+    /* ---------- Taproot demo (experimental) ----------
+     *
+     * Walks the BIP341 key path: internal key -> x-only key -> tweaked
+     * output key pair -> Schnorr signature over a message.
+     *
+     * NOTE: in real usage tweak32 is the TapTweak tagged hash
+     * tagged_hash("TapTweak", xonly_internal_key || merkle_root), which
+     * requires SHA-256 and is left to the caller. The demo uses an
+     * arbitrary pattern just to exercise the API.
+     */
+    printf("=== Taproot (experimental) ===\n");
+
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char pubkey[SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE];
+    unsigned char internal_xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char output_key[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char tweaked_privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char tweak[SECP256K1_WRAPPER_TWEAK_SIZE];
+    unsigned char msg[32];
+    unsigned char aux[32];
+    unsigned char sig[SECP256K1_WRAPPER_SCHNORR_SIG_SIZE];
+
+    int gres = secp256k1_wrapper_generate_keys(privkey, pubkey, sizeof(pubkey), 1);
+    if (gres != 0) {
+        fprintf(stderr, "generate_keys failed (%d)\n", gres);
+        return 1;
+    }
+    memcpy(internal_xonly, pubkey + 1, sizeof(internal_xonly));
+
+    /* Arbitrary 32-byte tweak for demonstration purposes only. */
+    memset(tweak, 0x00, 16);
+    memset(tweak + 16, 0xAB, 16);
+
+    int pres = secp256k1_wrapper_taproot_tweak_privkey(privkey, tweak, tweaked_privkey);
+    int qres = secp256k1_wrapper_taproot_tweak_pubkey(internal_xonly, tweak, output_key, sizeof(output_key));
+    if (pres != 0 || qres != 0) {
+        fprintf(stderr, "taproot tweak failed (priv: %d, pub: %d)\n", pres, qres);
+        secure_memzero(privkey, sizeof(privkey));
+        secure_memzero(tweaked_privkey, sizeof(tweaked_privkey));
+        return 1;
+    }
+
+    printf("Internal x-only key:\n");
+    print_hex(internal_xonly, sizeof(internal_xonly));
+    printf("Tweaked output key:\n");
+    print_hex(output_key, sizeof(output_key));
+
+    /* Sign a message with the tweaked key; verify with the output key. */
+    if (secp256k1_wrapper_fill_random(msg, sizeof(msg)) != 0 ||
+        secp256k1_wrapper_fill_random(aux, sizeof(aux)) != 0) {
+        fprintf(stderr, "RNG failed\n");
+        secure_memzero(privkey, sizeof(privkey));
+        secure_memzero(tweaked_privkey, sizeof(tweaked_privkey));
+        return 1;
+    }
+
+    int sres = secp256k1_wrapper_schnorr_sign(tweaked_privkey, msg, aux, sig);
+    if (sres != 0) {
+        fprintf(stderr, "schnorr_sign failed (%d)\n", sres);
+        secure_memzero(privkey, sizeof(privkey));
+        secure_memzero(tweaked_privkey, sizeof(tweaked_privkey));
+        return 1;
+    }
+
+    printf("Schnorr signature:\n");
+    print_hex(sig, sizeof(sig));
+
+    int verified = secp256k1_wrapper_schnorr_verify(msg, sig, output_key);
+    printf(verified == 0 ? "\u2705 Signature valid under tweaked output key\n"
+                         : "\u274C Signature invalid\n");
+
+    /* Clean up sensitive material */
+    secure_memzero(privkey, sizeof(privkey));
+    secure_memzero(tweaked_privkey, sizeof(tweaked_privkey));
+
     return 0;
 }

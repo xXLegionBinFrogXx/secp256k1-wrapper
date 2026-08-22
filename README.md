@@ -77,6 +77,16 @@ cmake .. -DCMAKE_BUILD_TYPE=Release \
 # Shared library instead of static
 cmake .. -DBUILD_SHARED_LIBS=ON
 
+# AddressSanitizer + UndefinedBehaviorSanitizer (GCC/Clang)
+cmake .. -DSECP256K1_WRAPPER_ENABLE_SANITIZERS=ON
+
+# libFuzzer harnesses (Clang only; not installed)
+cmake .. -DSECP256K1_WRAPPER_BUILD_FUZZERS=ON
+# cp -a ../tests/fuzz_corpus/verify /tmp/fuzz-verify
+# ./fuzz_verify /tmp/fuzz-verify -max_total_time=60
+# cp -a ../tests/fuzz_corpus/tweak /tmp/fuzz-tweak
+# ./fuzz_tweak /tmp/fuzz-tweak -max_total_time=60
+
 # Minimal build - static library only, no tests/examples (default)
 cmake ..
 
@@ -94,7 +104,9 @@ cmake .. -DCMAKE_BUILD_TYPE=Debug
 
 One wrapper target is built per configure, chosen by `BUILD_SHARED_LIBS` (`OFF`/static by default).
 **Upstream secp256k1** object files are embedded directly into the target either way — there is no
-runtime or link-time dependency on a separate `libsecp256k1`.
+runtime or link-time dependency on a separate `libsecp256k1`. The Linux shared library exports only
+`secp256k1_wrapper_*` symbols. A static consumer must not also link a second copy of libsecp256k1
+into the same binary. `extrakeys` and `schnorrsig` cannot be disabled.
 
 Link against the target with either name:
 
@@ -196,6 +208,42 @@ func main() {
 }
 ```
 
+### Taproot Key-Path Usage (EXPERIMENTAL)
+
+The experimental API adds BIP340 x-only keys, BIP341 key tweaking and Schnorr
+signatures on top of libsecp256k1's `extrakeys` + `schnorrsig` modules
+(enabled automatically). These are low-level key-path primitives: the caller
+must compute the TapTweak tagged hash, and the API does not expose the output
+key parity needed to construct script-path control blocks.
+
+| Function | Purpose |
+| -------- | ------- |
+| `secp256k1_wrapper_derive_xonly_pubkey()` | 32-byte BIP340 x-only public key from a private key |
+| `secp256k1_wrapper_taproot_tweak_pubkey()` | BIP341 TapTweak applied to an internal x-only key (output key) |
+| `secp256k1_wrapper_taproot_tweak_privkey()` | Matching tweaked *secret* key (parity-normalized per BIP341) |
+| `secp256k1_wrapper_schnorr_sign()` | 64-byte BIP340 signature over a 32-byte message |
+| `secp256k1_wrapper_schnorr_verify()` | Returns 0 valid / `-9` invalid / `-1` on NULL |
+
+```c
+unsigned char privkey[32], internal_xonly[32], tweak[32];
+unsigned char output_key[32], tweaked_privkey[32], sig[64];
+
+// ... obtain privkey and compute tweak = tagged_hash("TapTweak",
+//     xonly_internal || merkle_root) with your own SHA-256; the wrapper
+//     intentionally does not hash.
+
+secp256k1_wrapper_taproot_tweak_privkey(privkey, tweak, tweaked_privkey);
+secp256k1_wrapper_taproot_tweak_pubkey(internal_xonly, tweak, output_key, sizeof(output_key));
+
+unsigned char msg[32], aux[32];
+// ... fill msg and aux (aux = fresh randomness, may be NULL)
+secp256k1_wrapper_schnorr_sign(tweaked_privkey, msg, aux, sig);
+
+if (secp256k1_wrapper_schnorr_verify(msg, sig, output_key) == 0) {
+    // signature is valid under the taproot output key
+}
+```
+
 ---
 
 ## Error Codes
@@ -204,13 +252,30 @@ func main() {
 | ---- | -------------------------------------------------------------|
 | `0`  | Success                                                       |
 | `-1` | Invalid input parameters                                      |
-| `-2` | Context creation failed                                       |
+| `-2` | Context creation failed (taproot API: creation *or* randomization) |
 | `-3` | Random number generation failed                               |
 | `-4` | Context randomization failed                                  |
-| `-5` | Public key creation failed                                    |
+| `-5` | Public key creation failed (taproot API: also invalid tweak, tweak overflow, signing or post-sign verification failure) |
 | `-6` | Public key serialization failed                               |
-| `-7` | Private key verification failed (`derive_pubkey` only)        |
+| `-7` | Private key verification failed                               |
 | `-8` | Output buffer too small for the requested key format          |
+| `-9` | Signature invalid (verify only; includes unparseable keys)    |
+
+> **Breaking (v3.0):** `secp256k1_wrapper_schnorr_verify()` and
+> `secp256k1_wrapper_fill_random()` now follow the same `0` success /
+> negative failure convention as the rest of the API. 2.x used `1`/`0`.
+> CMake package compatibility is `SameMajorVersion`, so 2.x consumers will
+> not pick up 3.x automatically. Rebuild against 3.0 and replace
+> `if (!fill_random(...))` / `if (verify(...) == 1)` checks.
+>
+> **OOM:** functions that create a libsecp256k1 context inherit its fail-fast
+> allocator. Out-of-memory during `secp256k1_context_create()` aborts the
+> process and does not return `-2`. When `-2` is returned, context setup failed
+> in a way that was reported (for example entropy/randomization), not via an
+> allocation abort.
+>
+> Installed packages include `LICENSE` and `LICENSES/libsecp256k1-COPYING` under
+> `share/licenses/secp256k1-wrapper`.
 
 ## Error Handling Examples
 
@@ -228,6 +293,7 @@ const char* get_error_message(int code) {
         case -6: return "Public key serialization failed";
         case -7: return "Private key verification failed";
         case -8: return "Output buffer too small";
+        case -9: return "Signature invalid";
         default: return "Unknown error";
     }
 }
@@ -281,10 +347,10 @@ func getErrorMessage(code int) error {
 
 ## Security Features
 
-* **Context randomization** — Protection against side-channel attacks
-* **Secure memory clearing** — Sensitive data zeroed properly; also exposed to callers as `secp256k1_wrapper_memzero()`
+* **Context randomization** — Defense-in-depth against side-channel leakage in operations involving secret keys
+* **Secure memory clearing** — Wrapper-local secret keys and keypairs are explicitly cleared; callers can clear their own buffers with `secp256k1_wrapper_memzero()`
 * **Private key validation** — Keys always verified; also exposed standalone as `secp256k1_wrapper_verify_privkey()`
-* **No global state** — Thread-safe design
+* **No mutable wrapper state** — Operations are safe to call concurrently
 
 ---
 

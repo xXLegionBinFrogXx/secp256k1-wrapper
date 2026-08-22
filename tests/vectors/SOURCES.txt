@@ -1,0 +1,17 @@
+Repository: https://github.com/bitcoin/bips
+Commit: 7fe0b034ec967b52a5a28276419117326df93263
+License: BSD-2-Clause
+Pinned: 2026-08-22
+
+BIP340 CSV: tests/vectors/upstream/bip-0340-test-vectors.csv
+  URL: https://raw.githubusercontent.com/bitcoin/bips/7fe0b034ec967b52a5a28276419117326df93263/bip-0340/test-vectors.csv
+  SHA256: 34c9d1d9c3a88d524bc80778540dc43f8306ec249a7485293063c376db851c2d
+
+BIP341 JSON: tests/vectors/upstream/bip-0341-wallet-test-vectors.json
+  URL: https://raw.githubusercontent.com/bitcoin/bips/7fe0b034ec967b52a5a28276419117326df93263/bip-0341/wallet-test-vectors.json
+  SHA256: 403e19fb81dd1f31e745699216308f61fb403774b2aafa87b631b8f7c042d37f
+
+Generated headers are hashed in tests/vectors/MANIFEST.
+The vector_manifest ctest fails if any hashed file drifts.
+
+Note: wrapper API is 32-byte messages only; BIP340 vectors 15-18 omitted.
