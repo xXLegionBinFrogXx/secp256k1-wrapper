@@ -89,7 +89,9 @@ endif()
 
 # explicit_bzero is a libc-guaranteed secure-wipe primitive (not reliant on
 # compiler-barrier semantics); prefer it when available.
+set(CMAKE_REQUIRED_DEFINITIONS -D_DEFAULT_SOURCE)
 check_symbol_exists(explicit_bzero "string.h;strings.h" HAVE_EXPLICIT_BZERO)
+unset(CMAKE_REQUIRED_DEFINITIONS)
 
 # Create wrapper library target (type follows BUILD_SHARED_LIBS)
 add_library(secp256k1-wrapper-lib)
@@ -119,8 +121,9 @@ target_include_directories(secp256k1-wrapper-lib
 
 target_compile_features(secp256k1-wrapper-lib PRIVATE c_std_99)
 target_compile_options(secp256k1-wrapper-lib PRIVATE -Wall -Wextra -Wpedantic)
+set_property(SOURCE src/secp256k1_wrapper.c APPEND PROPERTY COMPILE_OPTIONS -Werror)
 if(HAVE_EXPLICIT_BZERO)
-    target_compile_definitions(secp256k1-wrapper-lib PRIVATE HAVE_EXPLICIT_BZERO)
+    target_compile_definitions(secp256k1-wrapper-lib PRIVATE HAVE_EXPLICIT_BZERO _DEFAULT_SOURCE)
 endif()
 
 set_target_properties(secp256k1-wrapper-lib PROPERTIES
@@ -180,11 +183,16 @@ if(SECP256K1_WRAPPER_BUILD_TESTS)
     target_link_libraries(test_wrapper PRIVATE secp256k1-wrapper unity ${PLATFORM_LIBS})
 
     target_compile_features(test_wrapper PRIVATE c_std_99)
-    target_compile_options(test_wrapper PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(test_wrapper PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
     # Enable testing
     enable_testing()
     add_test(NAME wrapper_tests COMMAND test_wrapper)
+    add_test(NAME vector_manifest
+        COMMAND ${CMAKE_COMMAND}
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckVectorManifest.cmake
+    )
 
     if(BUILD_SHARED_LIBS AND UNIX AND NOT APPLE)
         add_test(NAME exported_symbols
@@ -207,7 +215,7 @@ if(SECP256K1_WRAPPER_BUILD_FUZZERS)
         target_link_libraries(${_sw_fuzz} PRIVATE secp256k1-wrapper)
         target_compile_features(${_sw_fuzz} PRIVATE c_std_99)
         target_compile_options(${_sw_fuzz} PRIVATE
-            -Wall -Wextra -Wpedantic
+            -Wall -Wextra -Wpedantic -Werror
             -fsanitize=fuzzer,address,undefined
             -fno-omit-frame-pointer
         )
@@ -226,7 +234,7 @@ if(SECP256K1_WRAPPER_BUILD_EXAMPLES)
 
     # Set C standard and compiler options for demo target
     target_compile_features(demo PRIVATE c_std_99)
-    target_compile_options(demo PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(demo PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
     message(STATUS "Example programs enabled")
 endif()

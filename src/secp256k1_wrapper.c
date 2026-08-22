@@ -10,6 +10,9 @@
  * copyright (c) 2013 Bitcoin Core Developers, MIT License.
  */
 
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #define __STDC_WANT_LIB_EXT1__ 1
 
 #include "secp256k1_wrapper.h"

@@ -1,7 +1,7 @@
 /*
  * Official BIP340 test vectors.
- * Source: https://raw.githubusercontent.com/bitcoin/bips/master/bip-0340/test-vectors.csv
- * Commit (bitcoin/bips master at fetch): recorded in tests/vectors/SOURCES.txt
+ * Source commit: 7fe0b034ec967b52a5a28276419117326df93263 (bitcoin/bips)
+ * See tests/vectors/SOURCES.txt and tests/vectors/MANIFEST.
  * License: BSD-2-Clause (Bitcoin BIPs).
  *
  * This wrapper signs and verifies 32-byte messages only.

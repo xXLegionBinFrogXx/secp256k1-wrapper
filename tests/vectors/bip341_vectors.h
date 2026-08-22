@@ -1,6 +1,7 @@
 /*
  * Official BIP341 wallet test vectors (key-path / tweak fields only).
- * Source: https://raw.githubusercontent.com/bitcoin/bips/master/bip-0341/wallet-test-vectors.json
+ * Source commit: 7fe0b034ec967b52a5a28276419117326df93263 (bitcoin/bips)
+ * See tests/vectors/SOURCES.txt and tests/vectors/MANIFEST.
  * License: BSD-2-Clause (Bitcoin BIPs).
  */
 #ifndef SECP256K1_WRAPPER_BIP341_VECTORS_H
