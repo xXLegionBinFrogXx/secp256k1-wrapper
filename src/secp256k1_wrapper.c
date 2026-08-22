@@ -14,6 +14,8 @@
 
 #include "secp256k1_wrapper.h"
 #include "secp256k1.h"
+#include "secp256k1_extrakeys.h"
+#include "secp256k1_schnorrsig.h"
 #include <string.h>
 #if defined(HAVE_EXPLICIT_BZERO)
 #include <strings.h>
@@ -243,6 +245,214 @@ int secp256k1_wrapper_verify_privkey(const unsigned char* privkey) {
         return -7; // Private key verification failed
     }
     return 0;
+}
+
+/* ---------- Taproot support (experimental) ---------- */
+
+/* Creates a secp256k1 context randomized with fresh OS entropy, as
+   recommended for side-channel protection. Returns NULL if context creation,
+   entropy gathering or randomization fails; callers report this as -2.
+   Extracted from the duplicated setup blocks above (see TODO there); the
+   older functions keep their granular -2/-3/-4 codes, new functions collapse
+   setup failures into a single code. */
+static secp256k1_context* create_randomized_context(void) {
+    secp256k1_context* ctx = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+    if (!ctx) {
+        return NULL;
+    }
+
+    unsigned char randomize[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    int ok = secp256k1_wrapper_fill_random(randomize, sizeof(randomize));
+    if (ok) {
+        ok = secp256k1_context_randomize(ctx, randomize) == 1;
+    }
+    secp256k1_wrapper_memzero(randomize, sizeof(randomize));
+
+    if (!ok) {
+        secp256k1_context_destroy(ctx);
+        return NULL;
+    }
+    return ctx;
+}
+
+int secp256k1_wrapper_derive_xonly_pubkey(const unsigned char* privkey,
+                                          unsigned char* xonly_out,
+                                          size_t xonly_out_len) {
+    if (privkey == NULL || xonly_out == NULL) {
+        return -1; // Invalid input
+    }
+    if (xonly_out_len < SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE) {
+        return -8; // Output buffer too small
+    }
+
+    secp256k1_context* ctx = create_randomized_context();
+    if (!ctx) {
+        return -2; // Context creation or randomization failed
+    }
+
+    if (!secp256k1_ec_seckey_verify(ctx, privkey)) {
+        secp256k1_context_destroy(ctx);
+        return -7; // Private key verification failed
+    }
+
+    secp256k1_pubkey pubkey;
+    if (!secp256k1_ec_pubkey_create(ctx, &pubkey, privkey)) {
+        secp256k1_context_destroy(ctx);
+        return -5; // Public key creation failed
+    }
+
+    secp256k1_xonly_pubkey xonly;
+    if (!secp256k1_xonly_pubkey_from_pubkey(ctx, &xonly, NULL, &pubkey)) {
+        secp256k1_context_destroy(ctx);
+        return -5; // X-only conversion failed
+    }
+
+    if (!secp256k1_xonly_pubkey_serialize(ctx, xonly_out, &xonly)) {
+        secp256k1_context_destroy(ctx);
+        return -6; // Serialization failed
+    }
+
+    secp256k1_context_destroy(ctx);
+    return 0;
+}
+
+int secp256k1_wrapper_taproot_tweak_pubkey(const unsigned char* internal_xonly,
+                                           const unsigned char* tweak32,
+                                           unsigned char* output_key_out,
+                                           size_t output_key_out_len) {
+    if (internal_xonly == NULL || tweak32 == NULL || output_key_out == NULL) {
+        return -1; // Invalid input
+    }
+    if (output_key_out_len < SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE) {
+        return -8; // Output buffer too small
+    }
+
+    secp256k1_context* ctx = create_randomized_context();
+    if (!ctx) {
+        return -2; // Context creation or randomization failed
+    }
+
+    secp256k1_xonly_pubkey internal;
+    if (!secp256k1_xonly_pubkey_parse(ctx, &internal, internal_xonly)) {
+        secp256k1_context_destroy(ctx);
+        return -5; // Invalid internal key
+    }
+
+    /* The tweaked result is a full pubkey; it is converted to its x-only
+       (even-Y) representation on serialization below. */
+    secp256k1_pubkey tweaked;
+    if (!secp256k1_xonly_pubkey_tweak_add(ctx, &tweaked, &internal, tweak32)) {
+        secp256k1_context_destroy(ctx);
+        return -5; // Invalid tweak or degenerate result
+    }
+
+    secp256k1_xonly_pubkey tweaked_xonly;
+    if (!secp256k1_xonly_pubkey_from_pubkey(ctx, &tweaked_xonly, NULL, &tweaked)) {
+        secp256k1_context_destroy(ctx);
+        return -6; // X-only conversion failed
+    }
+
+    if (!secp256k1_xonly_pubkey_serialize(ctx, output_key_out, &tweaked_xonly)) {
+        secp256k1_context_destroy(ctx);
+        return -6; // Serialization failed
+    }
+
+    secp256k1_context_destroy(ctx);
+    return 0;
+}
+
+int secp256k1_wrapper_taproot_tweak_privkey(const unsigned char* privkey,
+                                            const unsigned char* tweak32,
+                                            unsigned char* tweaked_privkey_out) {
+    if (privkey == NULL || tweak32 == NULL || tweaked_privkey_out == NULL) {
+        return -1; // Invalid input
+    }
+
+    secp256k1_context* ctx = create_randomized_context();
+    if (!ctx) {
+        return -2; // Context creation or randomization failed
+    }
+
+    secp256k1_keypair keypair;
+    if (!secp256k1_keypair_create(ctx, &keypair, privkey)) {
+        secp256k1_context_destroy(ctx);
+        return -7; // Private key verification failed
+    }
+
+    /* Normalizes the secret to the even-Y representative of its public
+       point before adding the tweak (BIP341 semantics), so the result can
+       differ from a plain modular addition when parity is odd. */
+    if (!secp256k1_keypair_xonly_tweak_add(ctx, &keypair, tweak32)) {
+        secp256k1_wrapper_memzero(&keypair, sizeof(keypair));
+        secp256k1_context_destroy(ctx);
+        return -5; // Tweak failed (tweak >= n, overflow or degenerate result)
+    }
+
+    if (!secp256k1_keypair_sec(ctx, tweaked_privkey_out, &keypair)) {
+        secp256k1_wrapper_memzero(&keypair, sizeof(keypair));
+        secp256k1_context_destroy(ctx);
+        return -5; // Unreachable after a successful tweak_add
+    }
+
+    secp256k1_wrapper_memzero(&keypair, sizeof(keypair));
+    secp256k1_context_destroy(ctx);
+    return 0;
+}
+
+int secp256k1_wrapper_schnorr_sign(const unsigned char* privkey,
+                                   const unsigned char* msg32,
+                                   const unsigned char* aux_rand32,
+                                   unsigned char* sig64_out) {
+    if (privkey == NULL || msg32 == NULL || sig64_out == NULL) {
+        return -1; // Invalid input (aux_rand32 may be NULL by design)
+    }
+
+    secp256k1_context* ctx = create_randomized_context();
+    if (!ctx) {
+        return -2; // Context creation or randomization failed
+    }
+
+    secp256k1_keypair keypair;
+    if (!secp256k1_keypair_create(ctx, &keypair, privkey)) {
+        secp256k1_context_destroy(ctx);
+        return -7; // Private key verification failed
+    }
+
+    if (!secp256k1_schnorrsig_sign32(ctx, sig64_out, msg32, &keypair, aux_rand32)) {
+        secp256k1_wrapper_memzero(&keypair, sizeof(keypair));
+        secp256k1_context_destroy(ctx);
+        return -5; // Signing failed
+    }
+
+    secp256k1_wrapper_memzero(&keypair, sizeof(keypair));
+    secp256k1_context_destroy(ctx);
+    return 0;
+}
+
+int secp256k1_wrapper_schnorr_verify(const unsigned char* msg32,
+                                     const unsigned char* sig64,
+                                     const unsigned char* xonly_pubkey) {
+    if (msg32 == NULL || sig64 == NULL || xonly_pubkey == NULL) {
+        return -1; // Invalid input
+    }
+
+    secp256k1_context* ctx = create_randomized_context();
+    if (!ctx) {
+        return -2; // Context creation or randomization failed
+    }
+
+    secp256k1_xonly_pubkey pubkey;
+    if (!secp256k1_xonly_pubkey_parse(ctx, &pubkey, xonly_pubkey)) {
+        secp256k1_context_destroy(ctx);
+        return 0; // An unparseable key verifies nothing
+    }
+
+    int result = secp256k1_schnorrsig_verify(ctx, sig64, msg32,
+                                             SECP256K1_WRAPPER_PRIVKEY_SIZE, &pubkey)
+                 == 1;
+
+    secp256k1_context_destroy(ctx);
+    return result ? 1 : 0;
 }
 
 /* Returns 1 on success, and 0 on failure. */

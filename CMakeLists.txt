@@ -31,8 +31,10 @@ set(SECP256K1_BUILD_EXHAUSTIVE_TESTS OFF CACHE BOOL "Build exhaustive tests")
 set(SECP256K1_BUILD_CTIME_TESTS OFF CACHE BOOL "Build ctime tests")
 set(SECP256K1_BUILD_EXAMPLES OFF CACHE BOOL "Build examples")
 set(SECP256K1_ENABLE_MODULE_RECOVERY ON CACHE BOOL "Enable recovery module")
-set(SECP256K1_ENABLE_MODULE_EXTRAKEYS OFF CACHE BOOL "Enable extrakeys module")
-set(SECP256K1_ENABLE_MODULE_SCHNORRSIG OFF CACHE BOOL "Enable schnorrsig module")
+# Required for taproot support (BIP340 x-only keys, BIP341 tweaking,
+# Schnorr signatures). Both are enabled unconditionally.
+set(SECP256K1_ENABLE_MODULE_EXTRAKEYS ON CACHE BOOL "Enable extrakeys module")
+set(SECP256K1_ENABLE_MODULE_SCHNORRSIG ON CACHE BOOL "Enable schnorrsig module")
 set(SECP256K1_ENABLE_MODULE_ECDH OFF CACHE BOOL "Enable ECDH module")
 set(SECP256K1_ENABLE_MODULE_ELLSWIFT OFF CACHE BOOL "Enable ellswift module")
 set(SECP256K1_ENABLE_MODULE_MUSIG OFF CACHE BOOL "Enable musig module")

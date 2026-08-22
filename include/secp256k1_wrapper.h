@@ -27,15 +27,26 @@
 #define SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE 33
 #define SECP256K1_WRAPPER_PUBKEY_UNCOMPRESSION_SIZE 65
 
+/* ---- Taproot / BIP340 constants (experimental branch) ---- */
+#define SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE 32
+#define SECP256K1_WRAPPER_TWEAK_SIZE 32
+#define SECP256K1_WRAPPER_SCHNORR_SIG_SIZE 64
+
 /* ---- Compile-time size sanity checks ---- */
 #if defined(__cplusplus) && (__cplusplus >= 201103L)
   static_assert(SECP256K1_WRAPPER_PRIVKEY_SIZE == 32, "SECP256K1_WRAPPER_PRIVKEY_SIZE must be 32");
   static_assert(SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE == 33, "SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE must be 33");
   static_assert(SECP256K1_WRAPPER_PUBKEY_UNCOMPRESSION_SIZE == 65, "SECP256K1_WRAPPER_PUBKEY_UNCOMPRESSION_SIZE must be 65");
+  static_assert(SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE == 32, "SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE must be 32");
+  static_assert(SECP256K1_WRAPPER_TWEAK_SIZE == 32, "SECP256K1_WRAPPER_TWEAK_SIZE must be 32");
+  static_assert(SECP256K1_WRAPPER_SCHNORR_SIG_SIZE == 64, "SECP256K1_WRAPPER_SCHNORR_SIG_SIZE must be 64");
 #elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
   _Static_assert(SECP256K1_WRAPPER_PRIVKEY_SIZE == 32, "SECP256K1_WRAPPER_PRIVKEY_SIZE must be 32");
   _Static_assert(SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE == 33, "SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE must be 33");
   _Static_assert(SECP256K1_WRAPPER_PUBKEY_UNCOMPRESSION_SIZE == 65, "SECP256K1_WRAPPER_PUBKEY_UNCOMPRESSION_SIZE must be 65");
+  _Static_assert(SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE == 32, "SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE must be 32");
+  _Static_assert(SECP256K1_WRAPPER_TWEAK_SIZE == 32, "SECP256K1_WRAPPER_TWEAK_SIZE must be 32");
+  _Static_assert(SECP256K1_WRAPPER_SCHNORR_SIG_SIZE == 64, "SECP256K1_WRAPPER_SCHNORR_SIG_SIZE must be 64");
 #endif
 
 #ifdef __cplusplus
@@ -165,6 +176,162 @@ int secp256k1_wrapper_derive_pubkey(const unsigned char* privkey, unsigned char*
  *          broken one rather than silently returning invalid results.
  */
 int secp256k1_wrapper_verify_privkey(const unsigned char* privkey);
+
+
+/* ================= Taproot support (EXPERIMENTAL) =================
+ *
+ * The functions below implement the cryptographic primitives needed for
+ * BIP340 (Schnorr/x-only keys) and BIP341 (Taproot tweaking). They are
+ * deliberately low-level: computing the actual TapTweak tagged hash
+ * ("TapTweak" || xonly_internal_key || merkle_root) requires SHA-256 and
+ * is left to the caller, which passes the resulting 32-byte digest as
+ * `tweak32`. For a BIP86-style single-key wallet with no script tree,
+ * pass tweak32 = tagged_hash("TapTweak", xonly_internal_key).
+ */
+
+/**
+ * @brief Derives the 32-byte x-only public key (BIP340) from a private key.
+ *
+ * An x-only public key is the 32-byte X coordinate of the public key point,
+ * implicitly representing the point with an even Y coordinate. This is the
+ * key format used by Taproot output keys and Schnorr signatures.
+ *
+ * @param[in] privkey      A 32-byte private key.
+ * @param[out] xonly_out   Buffer receiving the 32-byte x-only public key.
+ *                         Must be pre-allocated. Contents are undefined on
+ *                         failure.
+ * @param[in] xonly_out_len Size in bytes of the xonly_out buffer; must be at
+ *                          least SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE (32).
+ *
+ * @return int Returns 0 on success, or a negative value on error:
+ *             - -1: Invalid input (null pointers).
+ *             - -2: Context creation or randomization failed.
+ *             - -5: Public key creation failed.
+ *             - -6: Public key serialization failed.
+ *             - -7: Private key verification failed.
+ *             - -8: xonly_out_len smaller than 32 bytes.
+ *
+ * @note Callers that only check `result != 0` (or `result < 0`) for failure
+ *       are unaffected by the specific code returned.
+ */
+int secp256k1_wrapper_derive_xonly_pubkey(const unsigned char* privkey,
+                                          unsigned char* xonly_out,
+                                          size_t xonly_out_len);
+
+/**
+ * @brief Applies the BIP341 TapTweak to an internal x-only public key.
+ *
+ * Computes the tweaked output key Q = int(xonly_P) + t*G, where t is the
+ * provided 32-byte tweak (the caller-computed TapTweak tagged hash) and P
+ * is the point represented by the internal x-only key. This is the public
+ * counterpart of secp256k1_wrapper_taproot_tweak_privkey(); both produce
+ * consistent results.
+ *
+ * @param[in] internal_xonly  32-byte internal x-only public key.
+ * @param[in] tweak32         32-byte tweak. Must be < curve order n;
+ *                            otherwise -5 is returned.
+ * @param[out] output_key_out Buffer receiving the 32-byte tweaked x-only
+ *                            output key. Contents are undefined on failure.
+ * @param[in] output_key_out_len Size in bytes of output_key_out; must be at
+ *                               least SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE (32).
+ *
+ * @return int Returns 0 on success, or a negative value on error:
+ *             - -1: Invalid input (null pointers).
+ *             - -2: Context creation or randomization failed.
+ *             - -5: Invalid internal key, invalid tweak, or tweak failed
+ *                   (e.g. tweak >= n or the result would be the point at
+ *                   infinity).
+ *             - -6: Serialization failed.
+ *             - -8: output_key_out_len smaller than 32 bytes.
+ *
+ * @note Callers that only check `result != 0` (or `result < 0`) for failure
+ *       are unaffected by the specific code returned.
+ */
+int secp256k1_wrapper_taproot_tweak_pubkey(const unsigned char* internal_xonly,
+                                           const unsigned char* tweak32,
+                                           unsigned char* output_key_out,
+                                           size_t output_key_out_len);
+
+/**
+ * @brief Applies the BIP341 TapTweak to a private key.
+ *
+ * Produces the private key corresponding to the tweaked output key of
+ * secp256k1_wrapper_taproot_tweak_pubkey() for the same inputs. Internally
+ * uses libsecp256k1's keypair API, which first normalizes the secret to the
+ * even-Y representative of its public point before adding the tweak — so the
+ * result can differ from a plain modular addition of the tweak when the
+ * internal key has odd Y parity. That normalization is exactly what BIP341
+ * requires.
+ *
+ * @param[in] privkey            32-byte internal private key.
+ * @param[in] tweak32            32-byte tweak (caller-computed TapTweak
+ *                               tagged hash); must be < curve order n.
+ * @param[out] tweaked_privkey_out 32-byte buffer receiving the tweaked secret
+ *                                 key. Must be pre-allocated by the caller
+ *                                 (like privkey_out elsewhere, the length is
+ *                                 not separately checked). Contents are
+ *                                 undefined on failure.
+ *
+ * @return int Returns 0 on success, or a negative value on error:
+ *             - -1: Invalid input (null pointers).
+ *             - -2: Context creation or randomization failed.
+ *             - -5: Tweak failed (tweak >= n, overflow, or degenerate
+ *                   result).
+ *             - -7: Private key verification failed.
+ */
+int secp256k1_wrapper_taproot_tweak_privkey(const unsigned char* privkey,
+                                            const unsigned char* tweak32,
+                                            unsigned char* tweaked_privkey_out);
+
+/**
+ * @brief Creates a 64-byte BIP340 Schnorr signature over a 32-byte message.
+ *
+ * Signs with the x-only public key derived from privkey, i.e. the signature
+ * verifies against the output of secp256k1_wrapper_derive_xonly_pubkey()
+ * (and against Taproot tweaked output keys produced from it).
+ *
+ * @param[in] privkey     32-byte private key.
+ * @param[in] msg32       32-byte message to sign.
+ * @param[in] aux_rand32  Optional 32 bytes of auxiliary randomness for nonce
+ *                        derivation. Strongly recommended; may be NULL, in
+ *                        which case libsecp256k1 derives deterministic
+ *                        auxiliary data internally. Use
+ *                        secp256k1_wrapper_fill_random() to generate it.
+ * @param[out] sig64_out  Buffer receiving the 64-byte signature. Must be
+ *                        pre-allocated. Contents are undefined on failure.
+ *
+ * @return int Returns 0 on success, or a negative value on error:
+ *             - -1: Invalid input (null pointers).
+ *             - -2: Context creation or randomization failed.
+ *             - -5: Signing failed.
+ *             - -7: Private key verification failed.
+ */
+int secp256k1_wrapper_schnorr_sign(const unsigned char* privkey,
+                                   const unsigned char* msg32,
+                                   const unsigned char* aux_rand32,
+                                   unsigned char* sig64_out);
+
+/**
+ * @brief Verifies a 64-byte BIP340 Schnorr signature over a 32-byte message.
+ *
+ * Unlike the other wrapper functions, this one reports the verification
+ * outcome through the return value itself: 1 for a valid signature, 0 for
+ * an invalid one. Negative values are reserved for usage errors only.
+ *
+ * @param[in] msg32           32-byte message that was signed.
+ * @param[in] sig64           64-byte signature to verify.
+ * @param[in] xonly_pubkey    32-byte x-only public key to verify against.
+ *
+ * @return int Returns:
+ *             - 1: Signature is valid.
+ *             - 0: Signature is invalid (including an unparseable public
+ *                  key or malformed signature encoding).
+ *             - -1: Invalid input (null pointers).
+ *             - -2: Context creation or randomization failed.
+ */
+int secp256k1_wrapper_schnorr_verify(const unsigned char* msg32,
+                                     const unsigned char* sig64,
+                                     const unsigned char* xonly_pubkey);
 
 
 /**

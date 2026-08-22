@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include "secp256k1_wrapper.h"  
 #include <secp256k1.h>
-
 /* Secure memory zeroing */
 static void secure_memzero(void *p, size_t n) {
     volatile unsigned char *vp = (volatile unsigned char *)p;
@@ -344,7 +343,408 @@ void test_verify_privkey_boundary_n(void) {
     TEST_ASSERT_EQUAL_INT(-7, secp256k1_wrapper_verify_privkey(privkey));
 }
 
-/* ========== memzero Tests ========== */
+/* ========== Taproot / x-only Tests (experimental) ========== */
+
+/* Helper: fill a 32-byte buffer with a simple deterministic pattern that is
+   a valid private key (must stay below curve order n; small values are). */
+static void fill_test_tweak(unsigned char* tweak, unsigned char seed) {
+    memset(tweak, seed, SECP256K1_WRAPPER_TWEAK_SIZE);
+    /* Keep it far below n: zero the top bytes. */
+    memset(tweak, 0x00, 16);
+    tweak[16] = 0x00;
+}
+
+void test_xonly_known_vector_generator(void) {
+    /* x(G): x-only key for private key = 1. Same point as the compressed
+       known vector in test_known_private_key (G has even Y). */
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+
+    unsigned char expected[32] = {
+        0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC,
+        0x55, 0xA0, 0x62, 0x95, 0xCE, 0x87, 0x0B, 0x07,
+        0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9,
+        0x59, 0xF2, 0x81, 0x5B, 0x16, 0xF8, 0x17, 0x98
+    };
+
+    memset(privkey, 0x00, sizeof(privkey));
+    privkey[31] = 0x01;
+
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_derive_xonly_pubkey(privkey, xonly, sizeof(xonly)));
+    TEST_ASSERT_EQUAL_MEMORY(expected, xonly, SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE);
+}
+
+void test_xonly_matches_compressed_serialization(void) {
+    for (int i = 0; i < 10; i++) {
+        unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+        unsigned char compressed[SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE];
+        unsigned char xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_generate_keys(privkey, compressed, sizeof(compressed), 1));
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_derive_xonly_pubkey(privkey, xonly, sizeof(xonly)));
+
+        /* X coordinate of the compressed key must equal the x-only key. */
+        TEST_ASSERT_EQUAL_MEMORY(compressed + 1, xonly, 32);
+
+        secure_memzero(privkey, sizeof(privkey));
+    }
+}
+
+void test_xonly_invalid_inputs(void) {
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+
+    memset(privkey, 0x00, sizeof(privkey));
+    privkey[31] = 0x01;
+
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_derive_xonly_pubkey(NULL, xonly, sizeof(xonly)));
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_derive_xonly_pubkey(privkey, NULL, sizeof(xonly)));
+
+    /* Short buffers, including one byte short and zero. */
+    TEST_ASSERT_EQUAL_INT(-8, secp256k1_wrapper_derive_xonly_pubkey(privkey, xonly, 31));
+    TEST_ASSERT_EQUAL_INT(-8, secp256k1_wrapper_derive_xonly_pubkey(privkey, xonly, 0));
+
+    /* Invalid private keys. */
+    memset(privkey, 0x00, sizeof(privkey));
+    TEST_ASSERT_EQUAL_INT(-7, secp256k1_wrapper_derive_xonly_pubkey(privkey, xonly, sizeof(xonly)));
+    memset(privkey, 0xFF, sizeof(privkey));
+    TEST_ASSERT_EQUAL_INT(-7, secp256k1_wrapper_derive_xonly_pubkey(privkey, xonly, sizeof(xonly)));
+}
+
+void test_taproot_tweak_pubkey_zero_tweak_identity(void) {
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char compressed[SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE];
+    unsigned char internal_xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char output_key[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char zero_tweak[SECP256K1_WRAPPER_TWEAK_SIZE];
+
+    memset(zero_tweak, 0x00, sizeof(zero_tweak));
+
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_generate_keys(privkey, compressed, sizeof(compressed), 1));
+    memcpy(internal_xonly, compressed + 1, SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE);
+
+    /* A zero tweak must be the identity: Q == P. */
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_taproot_tweak_pubkey(internal_xonly, zero_tweak, output_key, sizeof(output_key)));
+    TEST_ASSERT_EQUAL_MEMORY(internal_xonly, output_key, SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE);
+
+    secure_memzero(privkey, sizeof(privkey));
+}
+
+void test_taproot_tweak_privkey_zero_tweak_keeps_output_key(void) {
+    /* With tweak = 0 the output key is unchanged, but the tweaked SECRET may
+       differ from the input secret: BIP341 normalizes odd-Y internal keys to
+       their even-Y representative (tweaked = -d instead of d). The x-only
+       key is invariant under that negation. */
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char compressed[SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE];
+    unsigned char internal_xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char tweaked_xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char tweaked_privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char zero_tweak[SECP256K1_WRAPPER_TWEAK_SIZE];
+    int saw_negation = 0;
+
+    memset(zero_tweak, 0x00, sizeof(zero_tweak));
+
+    for (int i = 0; i < 25; i++) {
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_generate_keys(privkey, compressed, sizeof(compressed), 1));
+        memcpy(internal_xonly, compressed + 1, SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE);
+
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_taproot_tweak_privkey(privkey, zero_tweak, tweaked_privkey));
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_derive_xonly_pubkey(tweaked_privkey, tweaked_xonly, sizeof(tweaked_xonly)));
+
+        TEST_ASSERT_EQUAL_MEMORY(internal_xonly, tweaked_xonly, SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE);
+
+        if (memcmp(privkey, tweaked_privkey, SECP256K1_WRAPPER_PRIVKEY_SIZE) != 0) {
+            saw_negation = 1;
+        }
+
+        secure_memzero(privkey, sizeof(privkey));
+        secure_memzero(tweaked_privkey, sizeof(tweaked_privkey));
+    }
+
+    /* Across 25 random keys we must have hit at least one odd-Y case. */
+    TEST_ASSERT_EQUAL_INT(1, saw_negation);
+}
+
+void test_taproot_tweak_pub_priv_consistency(void) {
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char compressed[SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE];
+    unsigned char internal_xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char output_key[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char tweaked_privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char tweaked_xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char tweak[SECP256K1_WRAPPER_TWEAK_SIZE];
+
+    for (int i = 0; i < 25; i++) {
+        fill_test_tweak(tweak, (unsigned char)(i + 1));
+
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_generate_keys(privkey, compressed, sizeof(compressed), 1));
+        memcpy(internal_xonly, compressed + 1, SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE);
+
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_taproot_tweak_privkey(privkey, tweak, tweaked_privkey));
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_derive_xonly_pubkey(tweaked_privkey, tweaked_xonly, sizeof(tweaked_xonly)));
+
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_taproot_tweak_pubkey(internal_xonly, tweak, output_key, sizeof(output_key)));
+
+        /* Independent code paths (keypair API vs pubkey API) must agree. */
+        TEST_ASSERT_EQUAL_MEMORY(output_key, tweaked_xonly, SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE);
+
+        secure_memzero(privkey, sizeof(privkey));
+        secure_memzero(tweaked_privkey, sizeof(tweaked_privkey));
+    }
+}
+
+void test_taproot_tweak_differs_from_naive_seckey_add(void) {
+    /* A plain ec_seckey_tweak_add ignores the x-only parity convention.
+       Whenever the internal key has odd Y, BIP341 requires negating the
+       secret first, so the two results must differ for some key. */
+    secp256k1_context* ctx = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char compressed[SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE];
+    unsigned char naive[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char naive_xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char tweaked[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char tweaked_xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char tweak[SECP256K1_WRAPPER_TWEAK_SIZE];
+    int differences = 0;
+
+    fill_test_tweak(tweak, 0x01);
+
+    for (int i = 0; i < 50 && differences == 0; i++) {
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_generate_keys(privkey, compressed, sizeof(compressed), 1));
+
+        memcpy(naive, privkey, SECP256K1_WRAPPER_PRIVKEY_SIZE);
+        TEST_ASSERT_EQUAL_INT(1, secp256k1_ec_seckey_tweak_add(ctx, naive, tweak));
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_derive_xonly_pubkey(naive, naive_xonly, sizeof(naive_xonly)));
+
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_taproot_tweak_privkey(privkey, tweak, tweaked));
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_derive_xonly_pubkey(tweaked, tweaked_xonly, sizeof(tweaked_xonly)));
+
+        if (memcmp(naive_xonly, tweaked_xonly, SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE) != 0) {
+            differences++;
+        }
+
+        secure_memzero(privkey, sizeof(privkey));
+        secure_memzero(naive, sizeof(naive));
+        secure_memzero(tweaked, sizeof(tweaked));
+    }
+
+    TEST_ASSERT_TRUE(differences > 0);
+    secp256k1_context_destroy(ctx);
+}
+
+void test_taproot_tweak_invalid_inputs(void) {
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char internal_xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char output_key[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char tweaked_privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char valid_tweak[SECP256K1_WRAPPER_TWEAK_SIZE];
+    unsigned char bad_tweak[SECP256K1_WRAPPER_TWEAK_SIZE];
+
+    fill_test_tweak(valid_tweak, 0x01);
+    memset(bad_tweak, 0xFF, sizeof(bad_tweak)); /* >= curve order n */
+
+    /* Valid internal key material for the NULL-pointer cases. */
+    memset(internal_xonly, 0x00, sizeof(internal_xonly));
+
+    /* NULL pointers: -1 takes precedence over everything else. */
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_taproot_tweak_pubkey(NULL, valid_tweak, output_key, sizeof(output_key)));
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_taproot_tweak_pubkey(internal_xonly, NULL, output_key, sizeof(output_key)));
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_taproot_tweak_pubkey(internal_xonly, valid_tweak, NULL, sizeof(output_key)));
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_taproot_tweak_privkey(NULL, valid_tweak, tweaked_privkey));
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_taproot_tweak_privkey(privkey, NULL, tweaked_privkey));
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_taproot_tweak_privkey(privkey, valid_tweak, NULL));
+
+    /* Short output buffer. */
+    TEST_ASSERT_EQUAL_INT(-8, secp256k1_wrapper_taproot_tweak_pubkey(internal_xonly, valid_tweak, output_key, 31));
+    TEST_ASSERT_EQUAL_INT(-8, secp256k1_wrapper_taproot_tweak_pubkey(internal_xonly, valid_tweak, output_key, 0));
+
+    /* Unparseable internal key (x = 0 is not a curve point): -5. */
+    memset(privkey, 0x00, sizeof(privkey));
+    privkey[31] = 0x01;
+    TEST_ASSERT_EQUAL_INT(-5, secp256k1_wrapper_taproot_tweak_pubkey(internal_xonly, valid_tweak, output_key, sizeof(output_key)));
+
+    /* Invalid private key: -7. */
+    memset(privkey, 0xFF, sizeof(privkey));
+    TEST_ASSERT_EQUAL_INT(-7, secp256k1_wrapper_taproot_tweak_privkey(privkey, valid_tweak, tweaked_privkey));
+
+    /* Tweak >= n must fail on both paths: -5. */
+    memset(privkey, 0x00, sizeof(privkey));
+    privkey[31] = 0x02;
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_derive_xonly_pubkey(privkey, internal_xonly, sizeof(internal_xonly)));
+    TEST_ASSERT_EQUAL_INT(-5, secp256k1_wrapper_taproot_tweak_pubkey(internal_xonly, bad_tweak, output_key, sizeof(output_key)));
+    TEST_ASSERT_EQUAL_INT(-5, secp256k1_wrapper_taproot_tweak_privkey(privkey, bad_tweak, tweaked_privkey));
+}
+
+/* ========== Schnorr Signature Tests (BIP340, experimental) ========== */
+
+void test_schnorr_bip340_vector_0(void) {
+    /* Official BIP340 test vector index 0:
+       seckey 3, message 0x00^32, aux rand 0x00^32. */
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE] = {0};
+    unsigned char msg[SECP256K1_WRAPPER_PRIVKEY_SIZE] = {0};
+    unsigned char aux[SECP256K1_WRAPPER_SCHNORR_SIG_SIZE - 32] = {0};
+    unsigned char sig[SECP256K1_WRAPPER_SCHNORR_SIG_SIZE];
+    unsigned char xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+
+    unsigned char expected_pubkey[32] = {
+        0xF9, 0x30, 0x8A, 0x01, 0x92, 0x58, 0xC3, 0x10,
+        0x49, 0x34, 0x4F, 0x85, 0xF8, 0x9D, 0x52, 0x29,
+        0xB5, 0x31, 0xC8, 0x45, 0x83, 0x6F, 0x99, 0xB0,
+        0x86, 0x01, 0xF1, 0x13, 0xBC, 0xE0, 0x36, 0xF9
+    };
+
+    unsigned char expected_sig[64] = {
+        0xE9, 0x07, 0x83, 0x1F, 0x80, 0x84, 0x8D, 0x10,
+        0x69, 0xA5, 0x37, 0x1B, 0x40, 0x24, 0x10, 0x36,
+        0x4B, 0xDF, 0x1C, 0x5F, 0x83, 0x07, 0xB0, 0x08,
+        0x4C, 0x55, 0xF1, 0xCE, 0x2D, 0xCA, 0x82, 0x15,
+        0x25, 0xF6, 0x6A, 0x4A, 0x85, 0xEA, 0x8B, 0x71,
+        0xE4, 0x82, 0xA7, 0x4F, 0x38, 0x2D, 0x2C, 0xE5,
+        0xEB, 0xEE, 0xE8, 0xFD, 0xB2, 0x17, 0x2F, 0x47,
+        0x7D, 0xF4, 0x90, 0x0D, 0x31, 0x05, 0x36, 0xC0
+    };
+
+    privkey[31] = 0x03;
+
+    /* Sanity-check the vector's public key first: x(3G). */
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_derive_xonly_pubkey(privkey, xonly, sizeof(xonly)));
+    TEST_ASSERT_EQUAL_MEMORY(expected_pubkey, xonly, SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE);
+
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_sign(privkey, msg, aux, sig));
+    TEST_ASSERT_EQUAL_MEMORY(expected_sig, sig, SECP256K1_WRAPPER_SCHNORR_SIG_SIZE);
+    TEST_ASSERT_EQUAL_INT(1, secp256k1_wrapper_schnorr_verify(msg, sig, xonly));
+}
+
+void test_schnorr_sign_verify_roundtrip(void) {
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char msg[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char aux[SECP256K1_WRAPPER_TWEAK_SIZE];
+    unsigned char sig[SECP256K1_WRAPPER_SCHNORR_SIG_SIZE];
+
+    for (int i = 0; i < 10; i++) {
+        /* generate_keys needs 33+ bytes for a compressed pubkey; derive the
+           x-only key separately. */
+        unsigned char compressed[SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE];
+
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_generate_keys(privkey, compressed, sizeof(compressed), 1));
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_derive_xonly_pubkey(privkey, xonly, sizeof(xonly)));
+
+        TEST_ASSERT_EQUAL_INT(1, secp256k1_wrapper_fill_random(msg, sizeof(msg)));
+        TEST_ASSERT_EQUAL_INT(1, secp256k1_wrapper_fill_random(aux, sizeof(aux)));
+
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_sign(privkey, msg, aux, sig));
+        TEST_ASSERT_EQUAL_INT(1, secp256k1_wrapper_schnorr_verify(msg, sig, xonly));
+
+        /* Tampering with any input must invalidate the signature. */
+        msg[0] ^= 0x01;
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_verify(msg, sig, xonly));
+        msg[0] ^= 0x01;
+
+        sig[0] ^= 0x01;
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_verify(msg, sig, xonly));
+        sig[0] ^= 0x01;
+        sig[63] ^= 0x80;
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_verify(msg, sig, xonly));
+        sig[63] ^= 0x80;
+
+        xonly[0] ^= 0x01;
+        TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_verify(msg, sig, xonly));
+        xonly[0] ^= 0x01;
+
+        TEST_ASSERT_EQUAL_INT(1, secp256k1_wrapper_schnorr_verify(msg, sig, xonly));
+
+        secure_memzero(privkey, sizeof(privkey));
+    }
+}
+
+void test_schnorr_deterministic_given_aux(void) {
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char compressed[SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE];
+    unsigned char msg[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char aux1[SECP256K1_WRAPPER_TWEAK_SIZE];
+    unsigned char aux2[SECP256K1_WRAPPER_TWEAK_SIZE];
+    unsigned char sig1[SECP256K1_WRAPPER_SCHNORR_SIG_SIZE];
+    unsigned char sig2[SECP256K1_WRAPPER_SCHNORR_SIG_SIZE];
+
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_generate_keys(privkey, compressed, sizeof(compressed), 1));
+
+    memset(msg, 0xAB, sizeof(msg));
+    memset(aux1, 0x11, sizeof(aux1));
+    memset(aux2, 0x22, sizeof(aux2));
+
+    /* Same message + same aux rand => identical signature. */
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_sign(privkey, msg, aux1, sig1));
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_sign(privkey, msg, aux1, sig2));
+    TEST_ASSERT_EQUAL_MEMORY(sig1, sig2, SECP256K1_WRAPPER_SCHNORR_SIG_SIZE);
+
+    /* Different aux rand => (almost surely) different nonce and signature,
+       but both must verify against the same key. */
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_sign(privkey, msg, aux2, sig2));
+    TEST_ASSERT_FALSE(memcmp(sig1, sig2, SECP256K1_WRAPPER_SCHNORR_SIG_SIZE) == 0);
+
+    secure_memzero(privkey, sizeof(privkey));
+}
+
+void test_schnorr_null_aux_is_allowed(void) {
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char compressed[SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE];
+    unsigned char xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char msg[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char sig[SECP256K1_WRAPPER_SCHNORR_SIG_SIZE];
+
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_generate_keys(privkey, compressed, sizeof(compressed), 1));
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_derive_xonly_pubkey(privkey, xonly, sizeof(xonly)));
+
+    memset(msg, 0xCD, sizeof(msg));
+
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_sign(privkey, msg, NULL, sig));
+    TEST_ASSERT_EQUAL_INT(1, secp256k1_wrapper_schnorr_verify(msg, sig, xonly));
+
+    secure_memzero(privkey, sizeof(privkey));
+}
+
+void test_schnorr_invalid_inputs(void) {
+    unsigned char privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char compressed[SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE];
+    unsigned char xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char bad_xonly[SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE];
+    unsigned char msg[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    unsigned char aux[SECP256K1_WRAPPER_TWEAK_SIZE];
+    unsigned char sig[SECP256K1_WRAPPER_SCHNORR_SIG_SIZE];
+
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_generate_keys(privkey, compressed, sizeof(compressed), 1));
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_derive_xonly_pubkey(privkey, xonly, sizeof(xonly)));
+    memset(msg, 0x11, sizeof(msg));
+    memset(aux, 0x22, sizeof(aux));
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_sign(privkey, msg, aux, sig));
+
+    /* NULL pointers: -1 for sign... */
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_schnorr_sign(NULL, msg, aux, sig));
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_schnorr_sign(privkey, NULL, aux, sig));
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_schnorr_sign(privkey, msg, aux, NULL));
+
+    /* ...and -1 for verify. */
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_schnorr_verify(NULL, sig, xonly));
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_schnorr_verify(msg, NULL, xonly));
+    TEST_ASSERT_EQUAL_INT(-1, secp256k1_wrapper_schnorr_verify(msg, sig, NULL));
+
+    /* Invalid signing key: -7. */
+    memset(bad_xonly, 0xFF, sizeof(bad_xonly)); /* reuse as invalid key buffer */
+    unsigned char invalid_privkey[SECP256K1_WRAPPER_PRIVKEY_SIZE];
+    memset(invalid_privkey, 0x00, sizeof(invalid_privkey));
+    TEST_ASSERT_EQUAL_INT(-7, secp256k1_wrapper_schnorr_sign(invalid_privkey, msg, aux, sig));
+
+    /* Unparseable verification key is "invalid signature" (0), not misuse. */
+    memset(bad_xonly, 0x00, sizeof(bad_xonly));
+    TEST_ASSERT_EQUAL_INT(0, secp256k1_wrapper_schnorr_verify(msg, sig, bad_xonly));
+
+    secure_memzero(privkey, sizeof(privkey));
+}
+
+
+
 
 void test_memzero_zeroes_buffer(void) {
     unsigned char buf[64];
@@ -514,6 +914,23 @@ int main(void) {
     RUN_TEST(test_verify_privkey_null);
     RUN_TEST(test_verify_privkey_boundary_n_minus_1);
     RUN_TEST(test_verify_privkey_boundary_n);
+
+    // Taproot / x-only tests (experimental)
+    RUN_TEST(test_xonly_known_vector_generator);
+    RUN_TEST(test_xonly_matches_compressed_serialization);
+    RUN_TEST(test_xonly_invalid_inputs);
+    RUN_TEST(test_taproot_tweak_pubkey_zero_tweak_identity);
+    RUN_TEST(test_taproot_tweak_privkey_zero_tweak_keeps_output_key);
+    RUN_TEST(test_taproot_tweak_pub_priv_consistency);
+    RUN_TEST(test_taproot_tweak_differs_from_naive_seckey_add);
+    RUN_TEST(test_taproot_tweak_invalid_inputs);
+
+    // Schnorr tests (experimental)
+    RUN_TEST(test_schnorr_bip340_vector_0);
+    RUN_TEST(test_schnorr_sign_verify_roundtrip);
+    RUN_TEST(test_schnorr_deterministic_given_aux);
+    RUN_TEST(test_schnorr_null_aux_is_allowed);
+    RUN_TEST(test_schnorr_invalid_inputs);
 
     // memzero tests
     RUN_TEST(test_memzero_zeroes_buffer);

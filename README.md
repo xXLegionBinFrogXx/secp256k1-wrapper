@@ -1,3 +1,5 @@
+**WIP, do not use in production**
+
 # secp256k1-wrapper
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -196,6 +198,40 @@ func main() {
 }
 ```
 
+### Taproot Usage (EXPERIMENTAL — `taproot` branch)
+
+The `taproot` branch adds BIP340 x-only keys, BIP341 key tweaking and Schnorr
+signatures on top of libsecp256k1's `extrakeys` + `schnorrsig` modules
+(enabled automatically):
+
+| Function | Purpose |
+| -------- | ------- |
+| `secp256k1_wrapper_derive_xonly_pubkey()` | 32-byte BIP340 x-only public key from a private key |
+| `secp256k1_wrapper_taproot_tweak_pubkey()` | BIP341 TapTweak applied to an internal x-only key (output key) |
+| `secp256k1_wrapper_taproot_tweak_privkey()` | Matching tweaked *secret* key (parity-normalized per BIP341) |
+| `secp256k1_wrapper_schnorr_sign()` | 64-byte BIP340 signature over a 32-byte message |
+| `secp256k1_wrapper_schnorr_verify()` | Returns 1 valid / 0 invalid / negative on misuse |
+
+```c
+unsigned char privkey[32], internal_xonly[32], tweak[32];
+unsigned char output_key[32], tweaked_privkey[32], sig[64];
+
+// ... obtain privkey and compute tweak = tagged_hash("TapTweak",
+//     xonly_internal || merkle_root) with your own SHA-256; the wrapper
+//     intentionally does not hash.
+
+secp256k1_wrapper_taproot_tweak_privkey(privkey, tweak, tweaked_privkey);
+secp256k1_wrapper_taproot_tweak_pubkey(internal_xonly, tweak, output_key, sizeof(output_key));
+
+unsigned char msg[32], aux[32];
+// ... fill msg and aux (aux = fresh randomness, may be NULL)
+secp256k1_wrapper_schnorr_sign(tweaked_privkey, msg, aux, sig);
+
+if (secp256k1_wrapper_schnorr_verify(msg, sig, output_key) == 1) {
+    // signature is valid under the taproot output key
+}
+```
+
 ---
 
 ## Error Codes
@@ -204,13 +240,18 @@ func main() {
 | ---- | -------------------------------------------------------------|
 | `0`  | Success                                                       |
 | `-1` | Invalid input parameters                                      |
-| `-2` | Context creation failed                                       |
+| `-2` | Context creation failed (taproot API: creation *or* randomization) |
 | `-3` | Random number generation failed                               |
 | `-4` | Context randomization failed                                  |
-| `-5` | Public key creation failed                                    |
+| `-5` | Public key creation failed (taproot API: also invalid tweak, tweak overflow, signing failure) |
 | `-6` | Public key serialization failed                               |
-| `-7` | Private key verification failed (`derive_pubkey` only)        |
+| `-7` | Private key verification failed                               |
 | `-8` | Output buffer too small for the requested key format          |
+
+> **Note:** `secp256k1_wrapper_schnorr_verify()` is the exception to the
+> `0 == success` convention. It returns `1` for a valid signature, `0` for an
+> invalid signature (including unparseable keys), and negative codes for
+> usage errors only.
 
 ## Error Handling Examples
 
