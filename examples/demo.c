@@ -132,6 +132,7 @@ int main(int argc, char *argv[]) {
     if (pres != 0 || qres != 0) {
         fprintf(stderr, "taproot tweak failed (priv: %d, pub: %d)\n", pres, qres);
         secure_memzero(privkey, sizeof(privkey));
+        secure_memzero(tweaked_privkey, sizeof(tweaked_privkey));
         return 1;
     }
 
@@ -141,10 +142,11 @@ int main(int argc, char *argv[]) {
     print_hex(output_key, sizeof(output_key));
 
     /* Sign a message with the tweaked key; verify with the output key. */
-    if (!secp256k1_wrapper_fill_random(msg, sizeof(msg)) ||
-        !secp256k1_wrapper_fill_random(aux, sizeof(aux))) {
+    if (secp256k1_wrapper_fill_random(msg, sizeof(msg)) != 0 ||
+        secp256k1_wrapper_fill_random(aux, sizeof(aux)) != 0) {
         fprintf(stderr, "RNG failed\n");
         secure_memzero(privkey, sizeof(privkey));
+        secure_memzero(tweaked_privkey, sizeof(tweaked_privkey));
         return 1;
     }
 
@@ -152,6 +154,7 @@ int main(int argc, char *argv[]) {
     if (sres != 0) {
         fprintf(stderr, "schnorr_sign failed (%d)\n", sres);
         secure_memzero(privkey, sizeof(privkey));
+        secure_memzero(tweaked_privkey, sizeof(tweaked_privkey));
         return 1;
     }
 
@@ -159,7 +162,7 @@ int main(int argc, char *argv[]) {
     print_hex(sig, sizeof(sig));
 
     int verified = secp256k1_wrapper_schnorr_verify(msg, sig, output_key);
-    printf(verified == 1 ? "\u2705 Signature valid under tweaked output key\n"
+    printf(verified == 0 ? "\u2705 Signature valid under tweaked output key\n"
                          : "\u274C Signature invalid\n");
 
     /* Clean up sensitive material */

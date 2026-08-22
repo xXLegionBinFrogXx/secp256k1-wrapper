@@ -1,0 +1,6 @@
+BIP340 CSV: https://raw.githubusercontent.com/bitcoin/bips/master/bip-0340/test-vectors.csv
+BIP341 JSON: https://raw.githubusercontent.com/bitcoin/bips/master/bip-0341/wallet-test-vectors.json
+Repository: https://github.com/bitcoin/bips
+License: BSD-2-Clause
+Fetched: 2026-08-22
+Note: wrapper API is 32-byte messages only; BIP340 vectors 15-18 omitted.

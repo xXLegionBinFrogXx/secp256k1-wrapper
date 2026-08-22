@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(secp256k1-wrapper VERSION 2.1.0 LANGUAGES C)
+project(secp256k1-wrapper VERSION 3.0.0 LANGUAGES C)
 
 # Set default build type
 if(NOT CMAKE_BUILD_TYPE)
@@ -10,6 +10,17 @@ endif()
 # Build options
 option(SECP256K1_WRAPPER_BUILD_TESTS "Build test suite" OFF)
 option(SECP256K1_WRAPPER_BUILD_EXAMPLES "Build example programs" OFF)
+option(SECP256K1_WRAPPER_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(SECP256K1_WRAPPER_BUILD_FUZZERS "Build libFuzzer harnesses (Clang only)" OFF)
+
+if(SECP256K1_WRAPPER_ENABLE_SANITIZERS)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address,undefined)
+    else()
+        message(FATAL_ERROR "SECP256K1_WRAPPER_ENABLE_SANITIZERS requires GCC or Clang")
+    endif()
+endif()
 
 # Library type follows the standard CMake variable; static by default,
 # matching the target the `secp256k1-wrapper` alias resolved to before.
@@ -27,18 +38,25 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # Configure secp256k1 options before fetching
 set(SECP256K1_BUILD_BENCHMARK OFF CACHE BOOL "Build benchmark")
 set(SECP256K1_BUILD_TESTS OFF CACHE BOOL "Build tests")
-set(SECP256K1_BUILD_EXHAUSTIVE_TESTS OFF CACHE BOOL "Build exhaustive tests") 
+set(SECP256K1_BUILD_EXHAUSTIVE_TESTS OFF CACHE BOOL "Build exhaustive tests")
 set(SECP256K1_BUILD_CTIME_TESTS OFF CACHE BOOL "Build ctime tests")
 set(SECP256K1_BUILD_EXAMPLES OFF CACHE BOOL "Build examples")
-set(SECP256K1_ENABLE_MODULE_RECOVERY ON CACHE BOOL "Enable recovery module")
+set(SECP256K1_ENABLE_MODULE_RECOVERY OFF CACHE BOOL "Enable recovery module" FORCE)
 # Required for taproot support (BIP340 x-only keys, BIP341 tweaking,
 # Schnorr signatures). Both are enabled unconditionally.
 set(SECP256K1_ENABLE_MODULE_EXTRAKEYS ON CACHE BOOL "Enable extrakeys module")
 set(SECP256K1_ENABLE_MODULE_SCHNORRSIG ON CACHE BOOL "Enable schnorrsig module")
-set(SECP256K1_ENABLE_MODULE_ECDH OFF CACHE BOOL "Enable ECDH module")
-set(SECP256K1_ENABLE_MODULE_ELLSWIFT OFF CACHE BOOL "Enable ellswift module")
-set(SECP256K1_ENABLE_MODULE_MUSIG OFF CACHE BOOL "Enable musig module")
-set(SECP256K1_ENABLE_MODULE_SILENTPAYMENTS OFF CACHE BOOL "Enable Silent Payments module")
+set(SECP256K1_ENABLE_MODULE_ECDH OFF CACHE BOOL "Enable ECDH module" FORCE)
+set(SECP256K1_ENABLE_MODULE_ELLSWIFT OFF CACHE BOOL "Enable ellswift module" FORCE)
+set(SECP256K1_ENABLE_MODULE_MUSIG OFF CACHE BOOL "Enable musig module" FORCE)
+set(SECP256K1_ENABLE_MODULE_SILENTPAYMENTS OFF CACHE BOOL "Enable Silent Payments module" FORCE)
+
+if(NOT SECP256K1_ENABLE_MODULE_EXTRAKEYS)
+    message(FATAL_ERROR "secp256k1-wrapper requires SECP256K1_ENABLE_MODULE_EXTRAKEYS=ON")
+endif()
+if(NOT SECP256K1_ENABLE_MODULE_SCHNORRSIG)
+    message(FATAL_ERROR "secp256k1-wrapper requires SECP256K1_ENABLE_MODULE_SCHNORRSIG=ON")
+endif()
 
 # Fetch secp256k1 dependency
 message(STATUS "Fetching secp256k1 dependency")
@@ -111,7 +129,22 @@ set_target_properties(secp256k1-wrapper-lib PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}
+    C_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+    C_STANDARD 99
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
 )
+
+if(BUILD_SHARED_LIBS AND UNIX AND NOT APPLE)
+    set(_sw_version_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/secp256k1-wrapper.sym")
+    target_link_options(secp256k1-wrapper-lib PRIVATE
+        "LINKER:--version-script=${_sw_version_script}"
+        "LINKER:--no-undefined"
+    )
+    set_property(TARGET secp256k1-wrapper-lib APPEND PROPERTY LINK_DEPENDS "${_sw_version_script}")
+    unset(_sw_version_script)
+endif()
 
 # Generic alias for downstream consumers, plus one type-specific alias
 # matching whichever type BUILD_SHARED_LIBS actually produced.
@@ -127,9 +160,13 @@ if(SECP256K1_WRAPPER_BUILD_TESTS)
 
     FetchContent_Declare(Unity
         GIT_REPOSITORY      https://github.com/ThrowTheSwitch/Unity.git
-        GIT_TAG             v2.6.1
+        GIT_TAG             cbcd08fa7de711053a3deec6339ee89cad5d2697  # v2.6.1
     )
-    FetchContent_MakeAvailable(Unity)
+    FetchContent_GetProperties(Unity)
+    if(NOT unity_POPULATED)
+        FetchContent_Populate(Unity)
+        add_subdirectory(${unity_SOURCE_DIR} ${unity_BINARY_DIR} EXCLUDE_FROM_ALL)
+    endif()
 
 
     # Build test executable
@@ -137,7 +174,7 @@ if(SECP256K1_WRAPPER_BUILD_TESTS)
 
     target_include_directories(test_wrapper PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
-        $<TARGET_PROPERTY:secp256k1,INTERFACE_INCLUDE_DIRECTORIES>
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
 
     target_link_libraries(test_wrapper PRIVATE secp256k1-wrapper unity ${PLATFORM_LIBS})
@@ -148,8 +185,37 @@ if(SECP256K1_WRAPPER_BUILD_TESTS)
     # Enable testing
     enable_testing()
     add_test(NAME wrapper_tests COMMAND test_wrapper)
-    
+
+    if(BUILD_SHARED_LIBS AND UNIX AND NOT APPLE)
+        add_test(NAME exported_symbols
+            COMMAND ${CMAKE_COMMAND}
+                -DLIBRARY_FILE=$<TARGET_FILE:secp256k1-wrapper-lib>
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckExportedSymbols.cmake
+        )
+    endif()
+
     message(STATUS "Test suite enabled - run 'make test' or 'ctest' to run tests")
+endif()
+
+if(SECP256K1_WRAPPER_BUILD_FUZZERS)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "SECP256K1_WRAPPER_BUILD_FUZZERS requires Clang")
+    endif()
+
+    foreach(_sw_fuzz IN ITEMS fuzz_verify fuzz_tweak)
+        add_executable(${_sw_fuzz} fuzz/${_sw_fuzz}.c)
+        target_link_libraries(${_sw_fuzz} PRIVATE secp256k1-wrapper)
+        target_compile_features(${_sw_fuzz} PRIVATE c_std_99)
+        target_compile_options(${_sw_fuzz} PRIVATE
+            -Wall -Wextra -Wpedantic
+            -fsanitize=fuzzer,address,undefined
+            -fno-omit-frame-pointer
+        )
+        target_link_options(${_sw_fuzz} PRIVATE -fsanitize=fuzzer,address,undefined)
+        set_target_properties(${_sw_fuzz} PROPERTIES EXCLUDE_FROM_ALL OFF)
+    endforeach()
+    unset(_sw_fuzz)
+    message(STATUS "Fuzzer harnesses enabled")
 endif()
 
 # Build examples
@@ -157,7 +223,7 @@ if(SECP256K1_WRAPPER_BUILD_EXAMPLES)
     add_executable(demo examples/demo.c)
     target_include_directories(demo PRIVATE include)
     target_link_libraries(demo PRIVATE secp256k1-wrapper ${PLATFORM_LIBS})
-    
+
     # Set C standard and compiler options for demo target
     target_compile_features(demo PRIVATE c_std_99)
     target_compile_options(demo PRIVATE -Wall -Wextra -Wpedantic)
@@ -199,6 +265,12 @@ install(FILES
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/secp256k1-wrapper
 )
 
+install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+    "${CMAKE_CURRENT_SOURCE_DIR}/LICENSES/libsecp256k1-COPYING"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/secp256k1-wrapper
+)
+
 # Summary
 message(STATUS "")
 message(STATUS "=== Build Configuration Summary ===")
@@ -212,6 +284,8 @@ else()
 endif()
 message(STATUS "Build tests: ${SECP256K1_WRAPPER_BUILD_TESTS}")
 message(STATUS "Build examples: ${SECP256K1_WRAPPER_BUILD_EXAMPLES}")
+message(STATUS "Sanitizers: ${SECP256K1_WRAPPER_ENABLE_SANITIZERS}")
+message(STATUS "Fuzzers: ${SECP256K1_WRAPPER_BUILD_FUZZERS}")
 message(STATUS "Install prefix: ${CMAKE_INSTALL_PREFIX}")
 message(STATUS "====================================")
 message(STATUS "")

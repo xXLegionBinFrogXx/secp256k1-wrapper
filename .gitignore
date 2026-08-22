@@ -15,8 +15,10 @@
 
 # Build directories
 build/
-build-taproot/
+build-*/
 bin/
+stage-*/
+consumer-*/
 
 
 # Temporary files
@@ -34,5 +36,10 @@ bin/
 *.user
 *.ncb
 *.gch
+
+# libFuzzer-generated extras; keep only checked-in *.bin seeds
+tests/fuzz_corpus/**/*
+!tests/fuzz_corpus/**/
+!tests/fuzz_corpus/**/*.bin
 
 

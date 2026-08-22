@@ -6,29 +6,118 @@ on:
   pull_request:
     branches: [ "main" ]
 
-env:
-  BUILD_TYPE: Release
-
 jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # one library type per configure (matches BUILD_SHARED_LIBS)
-        shared: [OFF, ON]
+        include:
+          - name: release-static
+            build_type: Release
+            shared: OFF
+            sanitizers: OFF
+            compiler: gcc
+            fuzzers: OFF
+          - name: release-shared
+            build_type: Release
+            shared: ON
+            sanitizers: OFF
+            compiler: gcc
+            fuzzers: OFF
+          - name: debug-sanitized
+            build_type: Debug
+            shared: OFF
+            sanitizers: ON
+            compiler: clang
+            fuzzers: OFF
+    name: ${{ matrix.name }}
+    env:
+      CC: ${{ matrix.compiler }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Reject trailing whitespace
+        run: git diff --check
+
+      - name: Reject disabled required modules
+        run: |
+          if cmake -S . -B /tmp/neg-extrakeys -DSECP256K1_ENABLE_MODULE_EXTRAKEYS=OFF; then
+            echo "configure should have failed with EXTRAKEYS=OFF"
+            exit 1
+          fi
+          if cmake -S . -B /tmp/neg-schnorr -DSECP256K1_ENABLE_MODULE_SCHNORRSIG=OFF; then
+            echo "configure should have failed with SCHNORRSIG=OFF"
+            exit 1
+          fi
 
       - name: Configure (CMake)
         run: |
           cmake -S . -B build \
-            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
             -DBUILD_SHARED_LIBS=${{ matrix.shared }} \
-            -DSECP256K1_WRAPPER_BUILD_TESTS=ON
+            -DSECP256K1_WRAPPER_ENABLE_SANITIZERS=${{ matrix.sanitizers }} \
+            -DSECP256K1_WRAPPER_BUILD_TESTS=ON \
+            -DSECP256K1_WRAPPER_BUILD_FUZZERS=${{ matrix.fuzzers }}
 
       - name: Build
-        run: cmake --build build --config ${{ env.BUILD_TYPE }} -- -j2
+        run: cmake --build build --config ${{ matrix.build_type }} -- -j2
 
       - name: Test
-        run: ctest --test-dir build -C ${{ env.BUILD_TYPE }} --output-on-failure
+        run: ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure
+
+      - name: Install and run consumers
+        run: |
+          cmake --install build --prefix "$PWD/stage"
+          SANITIZE_ARG=
+          if [ "${{ matrix.sanitizers }}" = "ON" ]; then
+            SANITIZE_ARG=-DSANITIZE=ON
+          fi
+          cmake \
+            -DINSTALL_PREFIX="$PWD/stage" \
+            -DCONSUMER_SOURCE_DIR="$PWD/tests/consumers" \
+            -DCONSUMER_BINARY_DIR="$PWD/consumer-build" \
+            -DCONSUMER_BUILD_TYPE=${{ matrix.build_type }} \
+            $SANITIZE_ARG \
+            -P cmake/TestInstalledConsumers.cmake
+
+      - name: Relocated install consumers
+        run: |
+          mv stage stage-reloc
+          SANITIZE_ARG=
+          if [ "${{ matrix.sanitizers }}" = "ON" ]; then
+            SANITIZE_ARG=-DSANITIZE=ON
+          fi
+          cmake \
+            -DINSTALL_PREFIX="$PWD/stage-reloc" \
+            -DCONSUMER_SOURCE_DIR="$PWD/tests/consumers" \
+            -DCONSUMER_BINARY_DIR="$PWD/consumer-build-reloc" \
+            -DCONSUMER_BUILD_TYPE=${{ matrix.build_type }} \
+            $SANITIZE_ARG \
+            -P cmake/TestInstalledConsumers.cmake
+
+  fuzz:
+    runs-on: ubuntu-latest
+    name: fuzz-smoke
+    env:
+      CC: clang
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure fuzzers
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DSECP256K1_WRAPPER_BUILD_FUZZERS=ON
+
+      - name: Build fuzzers
+        run: cmake --build build --target fuzz_verify fuzz_tweak -- -j2
+
+      - name: Smoke corpus
+        run: |
+          mkdir -p /tmp/fuzz-verify /tmp/fuzz-tweak
+          cp tests/fuzz_corpus/verify/* /tmp/fuzz-verify/
+          cp tests/fuzz_corpus/tweak/* /tmp/fuzz-tweak/
+          ./build/fuzz_verify /tmp/fuzz-verify -runs=2000 -timeout=10
+          ./build/fuzz_tweak /tmp/fuzz-tweak -runs=2000 -timeout=10

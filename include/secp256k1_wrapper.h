@@ -15,8 +15,8 @@
 
 #include <stddef.h>
 
-#define SECP256K1_WRAPPER_VERSION_MAJOR 2
-#define SECP256K1_WRAPPER_VERSION_MINOR 1
+#define SECP256K1_WRAPPER_VERSION_MAJOR 3
+#define SECP256K1_WRAPPER_VERSION_MINOR 0
 #define SECP256K1_WRAPPER_VERSION_PATCH 0
 
 #define SECP256K1_WRAPPER_STR_HELPER(x) #x
@@ -27,12 +27,12 @@
 #define SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE 33
 #define SECP256K1_WRAPPER_PUBKEY_UNCOMPRESSION_SIZE 65
 
-/* ---- Taproot / BIP340 constants (experimental branch) ---- */
+// Taproot / BIP340 constants
 #define SECP256K1_WRAPPER_XONLY_PUBKEY_SIZE 32
 #define SECP256K1_WRAPPER_TWEAK_SIZE 32
 #define SECP256K1_WRAPPER_SCHNORR_SIG_SIZE 64
 
-/* ---- Compile-time size sanity checks ---- */
+// Compile-time size sanity checks
 #if defined(__cplusplus) && (__cplusplus >= 201103L)
   static_assert(SECP256K1_WRAPPER_PRIVKEY_SIZE == 32, "SECP256K1_WRAPPER_PRIVKEY_SIZE must be 32");
   static_assert(SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE == 33, "SECP256K1_WRAPPER_PUBKEY_COMPRESSION_SIZE must be 33");
@@ -49,36 +49,42 @@
   _Static_assert(SECP256K1_WRAPPER_SCHNORR_SIG_SIZE == 64, "SECP256K1_WRAPPER_SCHNORR_SIG_SIZE must be 64");
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#  define SECP256K1_WRAPPER_API __attribute__((visibility("default")))
+#else
+#  define SECP256K1_WRAPPER_API
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /**
  * @brief Get the version string of the library.
- * 
+ *
  * This function returns a pointer to a constant character string that represents
  * the version of the library. The version string is usually in the format "major.minor.patch",
  * e.g., "1.2.3".
- * 
+ *
  * @return A pointer to a null-terminated constant character string containing
  *         the version of the library.
- * 
+ *
  * @note The returned string is static and should not be modified. It is guaranteed
  *       to be valid for the duration of the program.
  */
-const char* secp256k1_wrapper_get_version(void); 
+SECP256K1_WRAPPER_API const char* secp256k1_wrapper_get_version(void);
 
 /**
  * @brief Generates a secp256k1 private and public key pair.
  *
- * This function generates a random private key and its corresponding 
+ * This function generates a random private key and its corresponding
  * public key using the secp256k1 elliptic curve. The public key can be
  * either compressed (33 bytes) or uncompressed (65 bytes), depending on
  * the compressed parameter. It fills the provided output buffers with the
  * generated keys. It takes care of context creation and destruction.
  *
- * @param[out] privkey_out Pointer to a 32-byte array where the generated 
- *                         private key will be stored. This buffer must 
+ * @param[out] privkey_out Pointer to a 32-byte array where the generated
+ *                         private key will be stored. This buffer must
  *                         be pre-allocated by the caller. Contents are
  *                         undefined on failure.
  * @param[out] pubkey_out  Pointer to an array where the public key will be stored.
@@ -112,16 +118,21 @@ const char* secp256k1_wrapper_get_version(void);
  * @warning It is the caller's responsibility to ensure the output buffers
  *          are valid and to manage the keys securely after generation to
  *          prevent unintended exposure.
+ *
+ * @warning The pinned libsecp256k1 may abort the process if context
+ *          allocation fails (out of memory). This is fail-fast behavior.
+ *          When this function returns, -2 is a reported context-setup
+ *          failure, not an allocation abort.
  */
-int secp256k1_wrapper_generate_keys(unsigned char* privkey_out, unsigned char* pubkey_out, size_t pubkey_out_len, int compressed);
+SECP256K1_WRAPPER_API int secp256k1_wrapper_generate_keys(unsigned char* privkey_out, unsigned char* pubkey_out, size_t pubkey_out_len, int compressed);
 
 
 /**
  * @brief Derives a public key from a given private key.
- * 
+ *
  * This function derives a public key (compressed or uncompressed) from a given
  * 32-byte private key using the secp256k1 elliptic curve.
- * 
+ *
  * @param[in] privkey      A 32-byte private key.
  * @param[out] pubkey_out  A buffer to store the public key. Must be at least
  *                         pubkey_out_len bytes, and pubkey_out_len must be at
@@ -147,8 +158,13 @@ int secp256k1_wrapper_generate_keys(unsigned char* privkey_out, unsigned char* p
  *       are unaffected by the specific code returned.
  *
  * @note On failure, the contents of pubkey_out are undefined and should not be used.
+ *
+ * @warning The pinned libsecp256k1 may abort the process if context
+ *          allocation fails (out of memory). This is fail-fast behavior.
+ *          When this function returns, -2 is a reported context-setup
+ *          failure, not an allocation abort.
  */
-int secp256k1_wrapper_derive_pubkey(const unsigned char* privkey, unsigned char* pubkey_out, size_t pubkey_out_len, int compressed);
+SECP256K1_WRAPPER_API int secp256k1_wrapper_derive_pubkey(const unsigned char* privkey, unsigned char* pubkey_out, size_t pubkey_out_len, int compressed);
 
 
 /**
@@ -175,19 +191,7 @@ int secp256k1_wrapper_derive_pubkey(const unsigned char* privkey, unsigned char*
  *          happen on a correctly built library; it exists to fail fast on a
  *          broken one rather than silently returning invalid results.
  */
-int secp256k1_wrapper_verify_privkey(const unsigned char* privkey);
-
-
-/* ================= Taproot support (EXPERIMENTAL) =================
- *
- * The functions below implement the cryptographic primitives needed for
- * BIP340 (Schnorr/x-only keys) and BIP341 (Taproot tweaking). They are
- * deliberately low-level: computing the actual TapTweak tagged hash
- * ("TapTweak" || xonly_internal_key || merkle_root) requires SHA-256 and
- * is left to the caller, which passes the resulting 32-byte digest as
- * `tweak32`. For a BIP86-style single-key wallet with no script tree,
- * pass tweak32 = tagged_hash("TapTweak", xonly_internal_key).
- */
+SECP256K1_WRAPPER_API int secp256k1_wrapper_verify_privkey(const unsigned char* privkey);
 
 /**
  * @brief Derives the 32-byte x-only public key (BIP340) from a private key.
@@ -213,10 +217,13 @@ int secp256k1_wrapper_verify_privkey(const unsigned char* privkey);
  *
  * @note Callers that only check `result != 0` (or `result < 0`) for failure
  *       are unaffected by the specific code returned.
+ *
+ * @warning The pinned libsecp256k1 may abort the process if context
+ *          allocation fails (out of memory). This is fail-fast behavior.
+ *          When this function returns, -2 is a reported context-setup
+ *          failure, not an allocation abort.
  */
-int secp256k1_wrapper_derive_xonly_pubkey(const unsigned char* privkey,
-                                          unsigned char* xonly_out,
-                                          size_t xonly_out_len);
+SECP256K1_WRAPPER_API int secp256k1_wrapper_derive_xonly_pubkey(const unsigned char* privkey, unsigned char* xonly_out, size_t xonly_out_len);
 
 /**
  * @brief Applies the BIP341 TapTweak to an internal x-only public key.
@@ -246,11 +253,13 @@ int secp256k1_wrapper_derive_xonly_pubkey(const unsigned char* privkey,
  *
  * @note Callers that only check `result != 0` (or `result < 0`) for failure
  *       are unaffected by the specific code returned.
+ *
+ * @warning The pinned libsecp256k1 may abort the process if context
+ *          allocation fails (out of memory). This is fail-fast behavior.
+ *          When this function returns, -2 is a reported context-setup
+ *          failure, not an allocation abort.
  */
-int secp256k1_wrapper_taproot_tweak_pubkey(const unsigned char* internal_xonly,
-                                           const unsigned char* tweak32,
-                                           unsigned char* output_key_out,
-                                           size_t output_key_out_len);
+SECP256K1_WRAPPER_API int secp256k1_wrapper_taproot_tweak_pubkey(const unsigned char* internal_xonly, const unsigned char* tweak32, unsigned char* output_key_out, size_t output_key_out_len);
 
 /**
  * @brief Applies the BIP341 TapTweak to a private key.
@@ -278,60 +287,63 @@ int secp256k1_wrapper_taproot_tweak_pubkey(const unsigned char* internal_xonly,
  *             - -5: Tweak failed (tweak >= n, overflow, or degenerate
  *                   result).
  *             - -7: Private key verification failed.
+ *
+ * @warning The pinned libsecp256k1 may abort the process if context
+ *          allocation fails (out of memory). This is fail-fast behavior.
+ *          When this function returns, -2 is a reported context-setup
+ *          failure, not an allocation abort.
  */
-int secp256k1_wrapper_taproot_tweak_privkey(const unsigned char* privkey,
-                                            const unsigned char* tweak32,
-                                            unsigned char* tweaked_privkey_out);
+SECP256K1_WRAPPER_API int secp256k1_wrapper_taproot_tweak_privkey(const unsigned char* privkey, const unsigned char* tweak32, unsigned char* tweaked_privkey_out);
 
 /**
  * @brief Creates a 64-byte BIP340 Schnorr signature over a 32-byte message.
  *
  * Signs with the x-only public key derived from privkey, i.e. the signature
  * verifies against the output of secp256k1_wrapper_derive_xonly_pubkey()
- * (and against Taproot tweaked output keys produced from it).
+ * (and against Taproot tweaked output keys produced from it). A successful
+ * return means the signature was created and then verified internally.
  *
  * @param[in] privkey     32-byte private key.
  * @param[in] msg32       32-byte message to sign.
  * @param[in] aux_rand32  Optional 32 bytes of auxiliary randomness for nonce
  *                        derivation. Strongly recommended; may be NULL, in
- *                        which case libsecp256k1 derives deterministic
- *                        auxiliary data internally. Use
+ *                        which case libsecp256k1 treats it as 32 zero bytes
+ *                        and produces a deterministic signature. Use
  *                        secp256k1_wrapper_fill_random() to generate it.
  * @param[out] sig64_out  Buffer receiving the 64-byte signature. Must be
- *                        pre-allocated. Contents are undefined on failure.
+ *                        pre-allocated. On signing or post-sign verification
+ *                        failure the buffer is wiped. Earlier failures leave
+ *                        it untouched.
  *
  * @return int Returns 0 on success, or a negative value on error:
  *             - -1: Invalid input (null pointers).
  *             - -2: Context creation or randomization failed.
- *             - -5: Signing failed.
+ *             - -5: Signing or post-sign verification failed.
  *             - -7: Private key verification failed.
+ *
+ * @warning The pinned libsecp256k1 may abort the process if context
+ *          allocation fails (out of memory). This is fail-fast behavior.
+ *          When this function returns, -2 is a reported context-setup
+ *          failure, not an allocation abort.
  */
-int secp256k1_wrapper_schnorr_sign(const unsigned char* privkey,
-                                   const unsigned char* msg32,
-                                   const unsigned char* aux_rand32,
-                                   unsigned char* sig64_out);
+SECP256K1_WRAPPER_API int secp256k1_wrapper_schnorr_sign(const unsigned char* privkey, const unsigned char* msg32, const unsigned char* aux_rand32, unsigned char* sig64_out);
 
 /**
  * @brief Verifies a 64-byte BIP340 Schnorr signature over a 32-byte message.
- *
- * Unlike the other wrapper functions, this one reports the verification
- * outcome through the return value itself: 1 for a valid signature, 0 for
- * an invalid one. Negative values are reserved for usage errors only.
  *
  * @param[in] msg32           32-byte message that was signed.
  * @param[in] sig64           64-byte signature to verify.
  * @param[in] xonly_pubkey    32-byte x-only public key to verify against.
  *
- * @return int Returns:
- *             - 1: Signature is valid.
- *             - 0: Signature is invalid (including an unparseable public
- *                  key or malformed signature encoding).
+ * @return int Returns 0 if the signature is valid, or a negative value:
  *             - -1: Invalid input (null pointers).
- *             - -2: Context creation or randomization failed.
+ *             - -9: Signature is invalid (including an unparseable public
+ *                   key or malformed signature encoding).
+ *
+ * @warning v3.0 broke the 2.x convention (`1` valid / `0` invalid). Callers
+ *          must treat `0` as valid and any negative value as failure.
  */
-int secp256k1_wrapper_schnorr_verify(const unsigned char* msg32,
-                                     const unsigned char* sig64,
-                                     const unsigned char* xonly_pubkey);
+SECP256K1_WRAPPER_API int secp256k1_wrapper_schnorr_verify(const unsigned char* msg32, const unsigned char* sig64, const unsigned char* xonly_pubkey);
 
 
 /**
@@ -343,20 +355,27 @@ int secp256k1_wrapper_schnorr_verify(const unsigned char* msg32,
  * - On Linux and FreeBSD, it uses the getrandom system call (with /dev/urandom fallback).
  * - On macOS, it uses CCRandomGenerateBytes (with getentropy fallback for ≤256 bytes).
  * - On OpenBSD, it uses the getentropy function (limited to 256 bytes).
- * 
+ *
  * @param[out] data A pointer to the buffer where the random bytes will be stored.
- * @param[in] size The number of random bytes to generate.
- * 
- * @return 1 if the buffer was successfully filled with random bytes, 0 otherwise.
- * 
- * @note 
+ *                  Must not be NULL when size is non-zero.
+ * @param[in] size The number of random bytes to generate. Zero is allowed and
+ *                 succeeds without accessing data.
+ *
+ * @return int Returns 0 on success, or a negative value on error:
+ *             - -1: Invalid input (NULL data with non-zero size).
+ *             - -3: Random number generation failed.
+ *
+ * @warning v3.0 broke the 2.x convention (`1` success / `0` failure). Callers
+ *          must treat `0` as success. Do not write `if (!fill_random(...))`.
+ *
+ * @note
  * - On Linux and FreeBSD, if `getrandom` fails with ENOSYS, falls back to /dev/urandom.
  * - On macOS, tries CCRandomGenerateBytes first, then getentropy for sizes ≤256 bytes.
  * - On OpenBSD, getentropy is limited to 256 bytes per call.
  * - On Windows, fails if the requested size is greater than `ULONG_MAX`.
- * 
+ *
  */
-int secp256k1_wrapper_fill_random(unsigned char* data, size_t size);
+SECP256K1_WRAPPER_API int secp256k1_wrapper_fill_random(unsigned char* data, size_t size);
 
 
 /**
@@ -373,7 +392,7 @@ int secp256k1_wrapper_fill_random(unsigned char* data, size_t size);
  * @param[out] p   Pointer to the buffer to zero. If NULL, this is a no-op.
  * @param[in]  len Number of bytes to zero. If 0, this is a no-op.
  */
-void secp256k1_wrapper_memzero(void* p, size_t len);
+SECP256K1_WRAPPER_API void secp256k1_wrapper_memzero(void* p, size_t len);
 
 #ifdef __cplusplus
 }  /* extern "C" */

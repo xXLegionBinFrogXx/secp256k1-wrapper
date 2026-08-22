@@ -1,0 +1,6 @@
+{
+  global:
+    secp256k1_wrapper_*;
+  local:
+    *;
+};
